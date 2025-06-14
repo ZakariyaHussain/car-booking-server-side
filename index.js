@@ -1,10 +1,14 @@
 require('dotenv').config();
 const express = require('express');
-//const cors = require('cors');
+const cors = require('cors');
 const app = express();
 const port = process.env.PORT || 3000;
 const { MongoClient, ServerApiVersion } = require('mongodb');
 
+
+//middleware
+app.use(cors());
+app.use(express.json());
 
 const client = new MongoClient(process.env.MONGODB_URI, {
   serverApi: {
@@ -25,6 +29,14 @@ async function run() {
         const allCars = await carCollections.find().toArray();
         res.send(allCars);
         console.log(allCars);
+    })
+
+    //save add-car in database through post request
+    app.post('/add_car', async(req, res) =>{
+        const carsData = req.body
+        const result = await carCollections.insertOne(carsData);
+        console.log(result);
+        res.status(201).send({message: 'received, thanks'})
     })
 
     // Send a ping to confirm a successful connection
