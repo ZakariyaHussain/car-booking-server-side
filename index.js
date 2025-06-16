@@ -3,7 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const app = express();
 const port = process.env.PORT || 3000;
-const { MongoClient, ServerApiVersion } = require('mongodb');
+const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 
 
 //middleware
@@ -25,20 +25,61 @@ async function run() {
 
     const carCollections = client.db("carDB").collection("cars");
 
-    app.get('/cars', async(req, res) =>{
-        const allCars = await carCollections.find().toArray();
-        res.send(allCars);
-        console.log(allCars);
+    //all cars data find in database
+    app.get('/cars', async (req, res) => {
+      const allCars = await carCollections.find().toArray();
+      res.send(allCars);
+      console.log(allCars);
     })
+
+
+    //single car data find by id for view details
+    app.get('/car/:id', async (req, res) => {
+      const id = req.params.id;
+      const filter = { _id: new ObjectId(id) }
+      const result = await carCollections.findOne(filter);
+      res.send(result);
+    })
+
+    //single car data find by id for login user
+    app.get('/my-cars/:email', async (req, res) => {
+      const email = req.params.email;
+      //const query = { email: email}
+      const filter = { email } // if key and value are same no need declare both
+      const myCars = await carCollections.find(filter).toArray();
+      res.send(myCars);
+    })
+
 
     //save add-car in database through post request
-    app.post('/add_car', async(req, res) =>{
-        const carsData = req.body
-        const result = await carCollections.insertOne(carsData);
-        console.log(result);
-        res.status(201).send({message: 'received, thanks'})
+    app.post('/add_car', async (req, res) => {
+      const carsData = req.body
+      const result = await carCollections.insertOne(carsData);
+      console.log(result);
+      res.status(201).send({ message: 'received, thanks' })
     })
 
+
+    //update data
+    app.put('/cars/:id', async (req, res) => {
+      const id = req.params.id;
+      const filter = { _id: new ObjectId(id) };
+      const options = { upsert: true };
+      const updatedCar = req.body;
+      const updatedDoc = {
+        $set: updatedCar
+      }
+      const result = await carCollections.updateOne(filter, updatedDoc, options);
+      res.send(result);
+    })
+
+    //delete data
+    app.delete('/cars/:id', async (req, res) => {
+      const id = req.params.id;
+      const query = { _id: new ObjectId(id) }
+      const result = await carCollections.deleteOne(query);
+      res.send(result);
+    })
     // Send a ping to confirm a successful connection
     await client.db("admin").command({ ping: 1 });
     console.log("Pinged your deployment. You successfully connected to MongoDB!");
@@ -50,10 +91,10 @@ async function run() {
 run().catch(console.dir);
 
 
-app.get('/', (req, res) =>{
-    res.send('Welcome to RideHub server')
+app.get('/', (req, res) => {
+  res.send('Welcome to RideHub server')
 })
 
 app.listen(port, () => {
-    console.log(`car-booking server is running on port ${port}`);
+  console.log(`car-booking server is running on port ${port}`);
 })
