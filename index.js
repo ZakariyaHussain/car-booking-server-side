@@ -52,7 +52,7 @@ async function run() {
 
 
     //save add-car in database through post request
-    app.post('/add_car', async (req, res) => {
+    app.post('/add-car', async (req, res) => {
       const carsData = req.body
       const result = await carCollections.insertOne(carsData);
       console.log(result);
@@ -61,7 +61,7 @@ async function run() {
 
 
     //update data
-    app.put('/cars/:id', async (req, res) => {
+    app.put('/add-car/:id', async (req, res) => {
       const id = req.params.id;
       const filter = { _id: new ObjectId(id) };
       const options = { upsert: true };
