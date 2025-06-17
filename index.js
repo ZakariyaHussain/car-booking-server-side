@@ -24,6 +24,7 @@ async function run() {
     //await client.connect();
 
     const carCollections = client.db("carDB").collection("cars");
+    const bookingCollections = client.db("carDB").collection("booking")
 
     //all cars data find in database
     app.get('/cars', async (req, res) => {
@@ -54,9 +55,28 @@ async function run() {
     //save add-car in database through post request
     app.post('/add-car', async (req, res) => {
       const carsData = req.body
+      const bookingCount = carsData.bookingCount
+      carsData.bookingCount = parseInt(bookingCount)
       const result = await carCollections.insertOne(carsData);
       console.log(result);
       res.status(201).send({ message: 'received, thanks' })
+    })
+
+    //save booking car in database through post request
+    app.post('/booking-car/:carId', async (req, res) => {
+      const id = req.params.carId;
+      const bookingData = req.body;
+      console.log(bookingData);
+      const result = await bookingCollections.insertOne(bookingData);
+      if (result.acknowledged) {
+        await carCollections.updateOne({ _id: new ObjectId(id) },
+          {
+            $inc: {
+              bookingCount: -1,
+            }
+          })
+      }
+      res.status(201).send({ result })
     })
 
 
