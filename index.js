@@ -10,7 +10,11 @@ const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 app.use(cors());
 app.use(express.json());
 
-const client = new MongoClient(process.env.MONGODB_URI, {
+
+const uri = `mongodb+srv://${process.env.USER_NAME}:${process.env.PASSWORD}@cluster0.pcc1stx.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`
+
+
+const client = new MongoClient(uri, {
   serverApi: {
     version: ServerApiVersion.v1,
     strict: true,
@@ -30,7 +34,7 @@ async function run() {
     app.get('/cars', async (req, res) => {
       const allCars = await carCollections.find().toArray();
       res.send(allCars);
-      console.log(allCars);
+      //console.log(allCars);
     })
 
 
@@ -58,7 +62,7 @@ async function run() {
       const bookingCount = carsData.bookingCount
       carsData.bookingCount = parseInt(bookingCount)
       const result = await carCollections.insertOne(carsData);
-      console.log(result);
+      //console.log(result);
       res.status(201).send({ message: 'received, thanks' })
     })
 
@@ -66,7 +70,7 @@ async function run() {
     app.post('/booking-car/:carId', async (req, res) => {
       const id = req.params.carId;
       const bookingData = req.body;
-      console.log(bookingData);
+      //console.log(bookingData);
       const result = await bookingCollections.insertOne(bookingData);
       if (result.acknowledged) {
         await carCollections.updateOne({ _id: new ObjectId(id) },
@@ -77,6 +81,27 @@ async function run() {
           })
       }
       res.status(201).send({ result })
+    })
+
+    //get all booking cars by customer email
+    app.get('/booking-cars/:email', async (req, res) => {
+      const email = req.params.email;
+      //const query = { email: email}
+      const filter = { customerEmail: email } 
+      const bookingCars = await bookingCollections.find(filter).toArray();
+
+      // for(const bookingCar of bookingCars){
+      //   const bookingId = bookingCar.carId;
+      //   const allBookingCars = await bookingCollections.findOne({
+      //     _id: new ObjectId(bookingId),
+      //   })
+      //   bookingCar.photo = allBookingCars.photo
+      //   bookingCar.carModel = allBookingCars.carModel
+      //   bookingCar.datePosted = allBookingCars.datePosted
+      //   bookingCar.rentalPrice = allBookingCars.rentalPrice
+      //   bookingCar.availability = allBookingCars.availability
+      // }
+      res.send(bookingCars);
     })
 
 
@@ -102,7 +127,7 @@ async function run() {
     })
     // Send a ping to confirm a successful connection
     await client.db("admin").command({ ping: 1 });
-    console.log("Pinged your deployment. You successfully connected to MongoDB!");
+    //console.log("Pinged your deployment. You successfully connected to MongoDB!");
   } finally {
     // Ensures that the client will close when you finish/error
     //await client.close();
@@ -116,5 +141,5 @@ app.get('/', (req, res) => {
 })
 
 app.listen(port, () => {
-  console.log(`car-booking server is running on port ${port}`);
+  //console.log(`car-booking server is running on port ${port}`);
 })
