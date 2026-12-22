@@ -1,3 +1,5 @@
+const dns = require("dns");
+dns.setServers(["1.1.1.1", "8.8.8.8"]);
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -29,6 +31,7 @@ async function run() {
 
     const carCollections = client.db("carDB").collection("cars");
     const bookingCollections = client.db("carDB").collection("booking")
+    let bookingIndexReady = false;
 
     //all cars data find in database
     app.get('/cars', async (req, res) => {
@@ -68,40 +71,227 @@ async function run() {
 
     //save booking car in database through post request
     app.post('/booking-car/:carId', async (req, res) => {
-      const id = req.params.carId;
-      const bookingData = req.body;
-      //console.log(bookingData);
-      const result = await bookingCollections.insertOne(bookingData);
-      if (result.acknowledged) {
-        await carCollections.updateOne({ _id: new ObjectId(id) },
-          {
-            $inc: {
-              bookingCount: -1,
-            }
-          })
+      const carId = req.params.carId;
+      const { carId: bodyCarId, customerEmail, bookingDate, totalPrice } = req.body || {};
+
+      if (!ObjectId.isValid(carId)) {
+        return res.status(400).send({ message: 'Invalid carId in URL.' });
       }
-      res.status(201).send({ result })
+      if (typeof bodyCarId !== 'string' || !ObjectId.isValid(bodyCarId)) {
+        return res.status(400).send({ message: 'A valid carId is required in the request body.' });
+      }
+      if (bodyCarId !== carId) {
+        return res.status(400).send({ message: 'Request body carId must match the carId in the URL.' });
+      }
+      if (typeof customerEmail !== 'string' || !customerEmail.trim()) {
+        return res.status(400).send({ message: 'A customerEmail is required.' });
+      }
+      if (!bookingIndexReady) {
+        return res.status(503).send({ message: 'Booking service is not ready. Check the booking collection index and existing duplicate bookings.' });
+      }
+
+      const carObjectId = new ObjectId(carId);
+      const bookingData = { carId, customerEmail: customerEmail.trim() };
+      const session = client.startSession();
+
+      try {
+        await session.withTransaction(async () => {
+          const car = await carCollections.findOne({ _id: carObjectId }, { session });
+          if (!car) {
+            const error = new Error('Car not found.');
+            error.statusCode = 404;
+            throw error;
+          }
+          bookingData.bookingDate = bookingDate !== undefined ? bookingDate : new Date().toISOString();
+          bookingData.totalPrice = totalPrice !== undefined ? totalPrice : car.rentalPrice;
+          bookingData.status = 'Confirmed';
+          if (typeof car.bookingCount !== 'number' || car.bookingCount <= 0) {
+            const error = new Error('No booking slots are available for this car.');
+            error.statusCode = 409;
+            throw error;
+          }
+
+          const existingBooking = await bookingCollections.findOne(
+            { carId, customerEmail: bookingData.customerEmail },
+            { session }
+          );
+          if (existingBooking) {
+            const error = new Error('This customer has already booked this car.');
+            error.statusCode = 409;
+            throw error;
+          }
+
+          // The condition protects the final slot if another request books concurrently.
+          const slotUpdate = await carCollections.updateOne(
+            { _id: carObjectId, bookingCount: { $gt: 0 } },
+            { $inc: { bookingCount: -1 } },
+            { session }
+          );
+          if (slotUpdate.modifiedCount !== 1) {
+            const error = new Error('No booking slots are available for this car.');
+            error.statusCode = 409;
+            throw error;
+          }
+
+          const insertResult = await bookingCollections.insertOne(bookingData, { session });
+          bookingData._id = insertResult.insertedId;
+        });
+
+        return res.status(201).send({ message: 'Booking created successfully.', booking: bookingData });
+      } catch (error) {
+        if (error.statusCode) {
+          return res.status(error.statusCode).send({ message: error.message });
+        }
+        if (error.code === 11000) {
+          return res.status(409).send({ message: 'This customer has already booked this car.' });
+        }
+        if (error.code === 20 || /transaction numbers are only allowed|does not support transactions/i.test(error.message || '')) {
+          return res.status(503).send({ message: 'Booking requires MongoDB transactions. Use a replica set or sharded cluster deployment.' });
+        }
+        console.error('Booking creation failed:', error);
+        return res.status(500).send({ message: 'Unable to create booking. Please try again.' });
+      } finally {
+        await session.endSession();
+      }
     })
 
     //get all booking cars by customer email
     app.get('/booking-cars/:email', async (req, res) => {
       const email = req.params.email;
       //const query = { email: email}
-      const filter = { customerEmail: email } 
-      const bookingCars = await bookingCollections.find(filter).toArray();
-
-      // for(const bookingCar of bookingCars){
-      //   const bookingId = bookingCar.carId;
-      //   const allBookingCars = await bookingCollections.findOne({
-      //     _id: new ObjectId(bookingId),
-      //   })
-      //   bookingCar.photo = allBookingCars.photo
-      //   bookingCar.carModel = allBookingCars.carModel
-      //   bookingCar.datePosted = allBookingCars.datePosted
-      //   bookingCar.rentalPrice = allBookingCars.rentalPrice
-      //   bookingCar.availability = allBookingCars.availability
-      // }
+      const filter = { customerEmail: email }
+      const bookingCars = await bookingCollections.aggregate([
+        { $match: filter },
+        {
+          $addFields: {
+            _lookupCarId: {
+              $convert: {
+                input: '$carId',
+                to: 'objectId',
+                onError: null,
+                onNull: null
+              }
+            }
+          }
+        },
+        {
+          $lookup: {
+            from: 'cars',
+            let: { carObjectId: '$_lookupCarId' },
+            pipeline: [
+              { $match: { $expr: { $eq: ['$_id', '$$carObjectId'] } } },
+              {
+                $project: {
+                  _id: 1,
+                  photo: 1,
+                  carModel: 1,
+                  rentalPrice: 1,
+                  availability: 1,
+                  datePosted: 1,
+                  bookingCount: 1
+                }
+              }
+            ],
+            as: 'car'
+          }
+        },
+        { $unwind: { path: '$car', preserveNullAndEmptyArrays: true } },
+        {
+          $set: {
+            car: { $ifNull: ['$car', null] },
+            bookingDate: { $ifNull: ['$bookingDate', null] },
+            totalPrice: { $ifNull: ['$totalPrice', { $ifNull: ['$car.rentalPrice', 0] }] },
+            status: { $ifNull: ['$status', 'Confirmed'] }
+          }
+        },
+        { $project: { _lookupCarId: 0 } }
+      ]).toArray();
       res.send(bookingCars);
+    })
+
+    //cancel booking and restore its available car slot
+    app.patch('/booking-cars/:id/cancel', async (req, res) => {
+      const id = req.params.id;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: 'Invalid booking ID.' });
+      }
+
+      const bookingObjectId = new ObjectId(id);
+      const session = client.startSession();
+      try {
+        let updatedBooking;
+        await session.withTransaction(async () => {
+          const booking = await bookingCollections.findOne({ _id: bookingObjectId }, { session });
+          if (!booking) {
+            const error = new Error('Booking not found.');
+            error.statusCode = 404;
+            throw error;
+          }
+          if (booking.status === 'Canceled') {
+            const error = new Error('Booking is already canceled.');
+            error.statusCode = 400;
+            throw error;
+          }
+
+          updatedBooking = await bookingCollections.findOneAndUpdate(
+            { _id: bookingObjectId, status: { $ne: 'Canceled' } },
+            { $set: { status: 'Canceled' } },
+            { returnDocument: 'after', session }
+          );
+          if (!updatedBooking) {
+            const error = new Error('Booking is already canceled.');
+            error.statusCode = 400;
+            throw error;
+          }
+
+          if (ObjectId.isValid(booking.carId)) {
+            await carCollections.updateOne(
+              { _id: new ObjectId(booking.carId) },
+              { $inc: { bookingCount: 1 } },
+              { session }
+            );
+          }
+        });
+        return res.send(updatedBooking);
+      } catch (error) {
+        if (error.statusCode) {
+          return res.status(error.statusCode).send({ message: error.message });
+        }
+        if (error.code === 20 || /transaction numbers are only allowed|does not support transactions/i.test(error.message || '')) {
+          return res.status(503).send({ message: 'Booking cancellation requires MongoDB transactions. Use a replica set or sharded cluster deployment.' });
+        }
+        console.error('Booking cancellation failed:', error);
+        return res.status(500).send({ message: 'Unable to cancel booking. Please try again.' });
+      } finally {
+        await session.endSession();
+      }
+    })
+
+    //update a booking's date
+    app.patch('/booking-cars/:id/date', async (req, res) => {
+      const id = req.params.id;
+      const { bookingDate } = req.body || {};
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).send({ message: 'Invalid booking ID.' });
+      }
+      if (typeof bookingDate !== 'string' || !bookingDate.trim() || Number.isNaN(Date.parse(bookingDate))) {
+        return res.status(400).send({ message: 'A valid bookingDate is required.' });
+      }
+
+      try {
+        const result = await bookingCollections.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: { bookingDate } },
+          { returnDocument: 'after' }
+        );
+        if (!result) {
+          return res.status(404).send({ message: 'Booking not found.' });
+        }
+        return res.send(result);
+      } catch (error) {
+        console.error('Booking date update failed:', error);
+        return res.status(500).send({ message: 'Unable to update booking date. Please try again.' });
+      }
     })
 
 
@@ -125,6 +315,21 @@ async function run() {
       const result = await carCollections.deleteOne(query);
       res.send(result);
     })
+    // This index makes duplicate prevention safe even for concurrent requests.
+    try {
+      await bookingCollections.createIndex(
+        { carId: 1, customerEmail: 1 },
+        {
+          unique: true,
+          name: 'unique_customer_booking_per_car',
+          partialFilterExpression: { customerEmail: { $type: 'string' } }
+        }
+      );
+      bookingIndexReady = true;
+    } catch (error) {
+      console.error('Could not prepare the booking uniqueness index:', error.message);
+    }
+
     // Send a ping to confirm a successful connection
     await client.db("admin").command({ ping: 1 });
     //console.log("Pinged your deployment. You successfully connected to MongoDB!");
@@ -141,5 +346,5 @@ app.get('/', (req, res) => {
 })
 
 app.listen(port, () => {
-  //console.log(`car-booking server is running on port ${port}`);
+  console.log(`car-booking server is running on port ${port}`);
 })
